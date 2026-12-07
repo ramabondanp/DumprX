@@ -1768,6 +1768,194 @@ if [[ ${#disp_parts[@]} -gt 0 ]]; then
 	display_info="${display_info%, }"
 fi
 
+# Battery Capacity Extraction (bat0 primary: MPC8011/8012 FW -> active mtk_gauge -> QCOM/Linux DTS -> power_profile.xml)
+battery_cap=""
+if command -v python3 >/dev/null 2>&1; then
+	battery_cap=$(python3 - <<'PY' 2>/dev/null
+import glob, os, re, struct, zipfile
+
+def valid_cap(val):
+    return 2000 <= val <= 25000
+
+def valid_volt(v):
+    return (3400 <= v <= 4200) or (7000 <= v <= 8400)
+
+# 1. External MPC8011/MPC8012 fuel gauge firmware (bat0 primary)
+mpc_candidates = [
+    ("odm/firmware/bat0_fw_master_mpc8011.bin", 0xc072),
+    ("vendor/firmware/bat0_fw_master_mpc8011.bin", 0xc072),
+    ("odm/firmware/bat0_fw_master_mpc8012.bin", 0x1b072),
+    ("vendor/firmware/bat0_fw_master_mpc8012.bin", 0x1b072),
+]
+for path, off in mpc_candidates:
+    if os.path.isfile(path) and os.path.getsize(path) >= off + 4:
+        try:
+            with open(path, "rb") as f:
+                f.seek(off)
+                cap, volt = struct.unpack("<HH", f.read(4))
+            if valid_cap(cap) and valid_volt(volt):
+                print(f"{cap} mAh")
+                raise SystemExit(0)
+        except Exception:
+            pass
+
+dts_files = []
+for pat in ("dtbodts/*.dts", "vendor_bootdts/*.dts", "bootdts/*.dts"):
+    dts_files.extend(sorted(glob.glob(pat)))
+
+def extract_blocks(txt, node_pat):
+    blocks = []
+    for m in re.finditer(node_pat + r"\s*\{", txt):
+        depth = 0
+        start = m.end() - 1
+        for i in range(start, len(txt)):
+            c = txt[i]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    blocks.append(txt[start:i + 1])
+                    break
+    return blocks
+
+# 2. Active MediaTek PMIC mtk_gauge / mtk-gauge (prefer tran_Q_diff nominal for bat0, fallback battery0_profile t1=25C / t0=50C)
+for dts in dts_files:
+    try:
+        txt = open(dts, "r", errors="ignore").read()
+    except Exception:
+        continue
+    for blk in extract_blocks(txt, r"\bmtk[_-]gauge\b"):
+        if re.search(r'\bstatus\s*=\s*"disabled"', blk):
+            continue
+        qm = re.search(r"\btran[_-]Q[_-]diff\s*=\s*<([^>]+)>;", blk, re.I)
+        if qm:
+            qvals = [int(x, 0) for x in qm.group(1).split()]
+            if qvals and valid_cap(qvals[0]):
+                print(f"{qvals[0]} mAh")
+                raise SystemExit(0)
+        um = re.search(r"\b(?:UNIT_MULTIPLE|unit-multiple)\s*=\s*<(0x[0-9a-fA-F]+|\d+)>", blk)
+        unit_mult = int(um.group(1), 0) if um else 1
+        if unit_mult <= 0:
+            unit_mult = 1
+        for prof_name in ("battery0_profile_t1", "battery0-profile-t1", "battery0_profile_t0", "battery0-profile-t0"):
+            pm = re.search(rf"\b{re.escape(prof_name)}\s*=\s*<([^>]+)>;", blk)
+            if not pm:
+                continue
+            vals = [int(x, 0) for x in pm.group(1).split()]
+            cm = re.search(rf"\b{re.escape(prof_name)}[_-]col\s*=\s*<(0x[0-9a-fA-F]+|\d+)>", blk)
+            col = int(cm.group(1), 0) if cm else 4
+            if col <= 0 or len(vals) < col:
+                continue
+            raw_mah = vals[-col]
+            cap = int(round(raw_mah * unit_mult / 10.0))
+            if valid_cap(cap):
+                print(f"{cap} mAh")
+                raise SystemExit(0)
+
+# 3. Qualcomm / generic Linux DTS battery properties
+for dts in dts_files:
+    try:
+        txt = open(dts, "r", errors="ignore").read()
+    except Exception:
+        continue
+    for prop, div in (
+        (r"qcom,fcc-mah", 1),
+        (r"qcom,nom-batt-capacity-mah", 1),
+        (r"charge-full-design-microamp-hours", 1000),
+    ):
+        for m in re.finditer(rf"\b{prop}\s*=\s*<(0x[0-9a-fA-F]+|\d+)>", txt):
+            cap = int(round(int(m.group(1), 0) / div))
+            if valid_cap(cap):
+                print(f"{cap} mAh")
+                raise SystemExit(0)
+
+# 4. Fallback: power_profile.xml from overlay APKs or framework-res.apk
+def parse_power_profile_cap(data):
+    if len(data) < 8:
+        return None
+    pos = 8
+    strings = []
+    show_next = False
+    while pos + 8 <= len(data):
+        ctype, hsize, csize = struct.unpack_from("<HHI", data, pos)
+        if csize < 8 or pos + csize > len(data):
+            break
+        if ctype == 0x0001 and pos + 28 <= len(data):
+            scount, stcount, flags, soff, st_off = struct.unpack_from("<IIIII", data, pos + 8)
+            is_utf8 = (flags & 0x100) != 0
+            offsets = struct.unpack_from(f"<{scount}I", data, pos + 28)
+            base = pos + soff
+            for o in offsets:
+                p = base + o
+                if is_utf8:
+                    l1 = data[p]; p += 1
+                    if l1 & 0x80: p += 1
+                    l2 = data[p]; p += 1
+                    if l2 & 0x80: l2 = ((l2 & 0x7f) << 8) | data[p]; p += 1
+                    strings.append(data[p:p + l2].decode("utf-8", "replace"))
+                else:
+                    l = struct.unpack_from("<H", data, p)[0]; p += 2
+                    if l & 0x8000: l = ((l & 0x7fff) << 16) | struct.unpack_from("<H", data, p)[0]; p += 2
+                    strings.append(data[p:p + l * 2].decode("utf-16le", "replace"))
+        elif ctype == 0x0102 and pos + 36 <= len(data):
+            ns, name, attr_start, attr_size, attr_cnt = struct.unpack_from("<IIHHH", data, pos + 16)
+            show_next = False
+            ap = pos + 16 + attr_start
+            for _ in range(attr_cnt):
+                if ap + 20 > pos + csize:
+                    break
+                ans, aname, araw, asz, az, atype, adata = struct.unpack_from("<IIIHBBI", data, ap)
+                k = strings[aname] if aname < len(strings) else ""
+                v = strings[araw] if araw != 0xffffffff and araw < len(strings) else ""
+                if k == "name" and v == "battery.capacity":
+                    show_next = True
+                ap += attr_size
+        elif ctype == 0x0104 and show_next and pos + 20 <= len(data):
+            txt_idx = struct.unpack_from("<I", data, pos + 16)[0]
+            if txt_idx < len(strings):
+                try:
+                    val = int(round(float(strings[txt_idx].strip())))
+                    if valid_cap(val):
+                        return val
+                except Exception:
+                    pass
+            show_next = False
+        pos += csize
+    return None
+
+apk_candidates = []
+for pat in (
+    "odm/overlay/**/*Framework*Overlay*.apk",
+    "vendor/overlay/**/*Framework*Overlay*.apk",
+    "product/overlay/**/*Framework*Overlay*.apk",
+    "tr_product/overlay/**/*overlay*.apk",
+    "system/system/framework/framework-res.apk",
+    "system/framework/framework-res.apk",
+):
+    apk_candidates.extend(sorted(glob.glob(pat, recursive=True)))
+
+for apk in apk_candidates:
+    try:
+        with zipfile.ZipFile(apk) as z:
+            if "res/xml/power_profile.xml" in z.namelist():
+                cap = parse_power_profile_cap(z.read("res/xml/power_profile.xml"))
+                if cap:
+                    print(f"{cap} mAh")
+                    raise SystemExit(0)
+    except Exception:
+        pass
+PY
+	)
+fi
+
+battery_display=""
+if [[ -n "${battery_cap}" && -n "${charging}" ]]; then
+	battery_display="${battery_cap}, ${charging}"
+elif [[ -n "${battery_cap}" ]]; then
+	battery_display="${battery_cap}"
+fi
+
 # Repo README File
 cat <<EOF > "${OUTDIR}"/README.md
 ## FIRMWARE DUMP
@@ -1787,7 +1975,11 @@ outfile="${OUTDIR}/README.md"
 [ -n "${display_info}" ]   && echo "- Display: ${display_info}" >> "$outfile"
 [ -n "${rearcam_display}" ]  && echo "- Rear camera: ${rearcam_display}" >> "$outfile"
 [ -n "${frontcam_display}" ] && echo "- Front camera: ${frontcam_display}" >> "$outfile"
-[ -n "${charging}" ]       && echo "- Charging: ${charging}" >> "$outfile"
+if [ -n "${battery_display}" ]; then
+	echo "- Battery: ${battery_display}" >> "$outfile"
+elif [ -n "${charging}" ]; then
+	echo "- Charging: ${charging}" >> "$outfile"
+fi
 [ -n "${release}" ]        && echo "- Android version: ${release}" >> "$outfile"
 [ -n "${first_api_level}" ] && echo "- First API level: ${first_api_level}" >> "$outfile"
 [ -n "${id}" ]             && echo "- Android build: ${id}" >> "$outfile"
@@ -2224,7 +2416,11 @@ fi
 		[ ! -z "${display_info}" ] && printf "\n<b>Display: %s</b>" "<code>${display_info}</code>"
 		[ ! -z "${rearcam_display}" ] && printf "\n<b>Rear camera: %s</b>" "<code>${rearcam_display}</code>"
 		[ ! -z "${frontcam_display}" ] && printf "\n<b>Front camera: %s</b>" "<code>${frontcam_display}</code>"
-		[ ! -z "${charging}" ] && printf "\n<b>Charging: %s</b>" "<code>${charging}</code>"
+		if [ -n "${battery_display}" ]; then
+			printf "\n<b>Battery: %s</b>" "<code>${battery_display}</code>"
+		elif [ -n "${charging}" ]; then
+			printf "\n<b>Charging: %s</b>" "<code>${charging}</code>"
+		fi
 		printf "\n<b>Android ver: %s</b>" "<code>${release}</code>"
 		[ ! -z "${first_api_level}" ] && printf "\n<b>First API: %s</b>" "<code>${first_api_level}</code>"
 		printf "\n<b>Android build: %s</b>" "<code>${id}</code>"
