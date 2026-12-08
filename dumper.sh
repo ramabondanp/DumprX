@@ -1648,7 +1648,40 @@ elif [ -n "${opchipset}" ]; then
 	platform_display="${platform} (${opchipset})"
 fi
 
-# Transsion Camera & Charging
+# OPLUS project ID & matched DTBO(s) (used for camera, display, and battery extraction)
+oplus_prj=$(prop_get \
+	"ro.separate.soft:{odm,vendor/odm,my_product,my_manifest,vendor}" \
+	"ro.boot.prjname:{odm,vendor/odm,my_product,my_manifest,vendor}" \
+)
+matched_dtbos=()
+if [[ -n "${oplus_prj}" ]] && command -v python3 >/dev/null 2>&1; then
+	while IFS= read -r _dtbo; do
+		[[ -n "${_dtbo}" ]] && matched_dtbos+=("${_dtbo}")
+	done < <(OPLUS_PRJ="${oplus_prj}" python3 - <<'PY' 2>/dev/null
+import glob, os, re
+raw = os.environ.get("OPLUS_PRJ", "").strip()
+try:
+    prj_int = int(raw, 0)
+except ValueError:
+    raise SystemExit(0)
+prj_hex = f"0x{prj_int:x}"
+prj_dec = str(prj_int)
+pat = re.compile(
+    rf"\b(?:support-dtsino|match-projects|oplus,dtsi_no|oplus,project-id)\s*=\s*<[^>]*\b(?:{re.escape(prj_hex)}|{re.escape(prj_dec)})\b[^>]*>",
+    re.I,
+)
+for dts in sorted(glob.glob("dtbodts/*.dts")):
+    try:
+        txt = open(dts, "r", errors="ignore").read()
+    except Exception:
+        continue
+    if pat.search(txt):
+        print(dts)
+PY
+	)
+fi
+
+# Camera & Charging Extraction
 rearcam_display=""
 frontcam_display=""
 charging=""
@@ -1715,6 +1748,130 @@ if [[ "${is_transsion}" == "true" ]]; then
 	elif [[ -z "${frontcam}" && -n "${front_sensor}" ]]; then
 		frontcam_display="${front_sensor}"
 	fi
+else
+	rearcam=$(prop_get \
+		"ro.vendor.oplus.camera.backCamSize:{odm,vendor/odm,my_product,my_manifest,vendor}" \
+	)
+	frontcam=$(prop_get \
+		"ro.vendor.oplus.camera.frontCamSize:{odm,vendor/odm,my_product,my_manifest,vendor}" \
+	)
+	rear_sensor_str=""
+	front_sensor=""
+	if command -v python3 >/dev/null 2>&1; then
+		cam_dts_list=""
+		if [[ ${#matched_dtbos[@]} -gt 0 ]]; then
+			cam_dts_list=$(printf '%s\n' "${matched_dtbos[@]}")
+		fi
+		while IFS='=' read -r _ck _cv; do
+			case "${_ck}" in
+				REAR)     rear_sensor_str="${_cv}" ;;
+				FRONT)    front_sensor="${_cv}" ;;
+				CHARGING) charging="${_cv}" ;;
+			esac
+		done < <(CAM_DTS="${cam_dts_list}" OPLUS_PRJ="${oplus_prj}" python3 - <<'PY' 2>/dev/null
+import glob, os, re
+
+matched = [p for p in os.environ.get("CAM_DTS", "").splitlines() if p]
+dtbos = sorted(glob.glob("dtbodts/*.dts"))
+if matched:
+    files = matched
+elif os.environ.get("OPLUS_PRJ", "").strip() and len(dtbos) > 1:
+    files = []
+else:
+    files = dtbos + sorted(glob.glob("vendor_bootdts/*.dts"))
+
+# Only include recognizable camera sensor IC model names; skip OEM-obfuscated codenames (e.g. DIGIBABYC2MAIN)
+REAL_SENSOR_RE = re.compile(
+    r"^(?:IMX|LYT|S5K|OV|GC|HI|SC|BF|SP|AR|SR|MN|JN|HP|HM|GN|GM|GW|GD|GH)[0-9][A-Z0-9_]*$",
+    re.I,
+)
+
+def clean_sensor(name):
+    name = re.sub(r"_mipi_raw$", "", name, flags=re.I)
+    name = re.sub(r"_raw$", "", name, flags=re.I)
+    name = name.strip().upper()
+    return name if REAL_SENSOR_RE.match(name) else ""
+
+def extract_sensor_blocks(txt):
+    res = []
+    for m in re.finditer(r"\bsensor(\d+)(?:@[0-9a-fA-F]+)?\s*\{", txt):
+        idx = int(m.group(1))
+        depth = 0
+        start = m.end() - 1
+        for i in range(start, len(txt)):
+            c = txt[i]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    res.append((idx, txt[start:i + 1]))
+                    break
+    return res
+
+rear_by_idx = {}
+front_by_idx = {}
+wired_w = None
+for path in files:
+    try:
+        txt = open(path, "r", errors="ignore").read()
+    except Exception:
+        continue
+    for idx, blk in extract_sensor_blocks(txt):
+        if re.search(r'\bstatus\s*=\s*"disabled"', blk):
+            continue
+        nm = re.search(r'\bsensor-names\s*=\s*"([^"]+)"', blk)
+        if not nm:
+            continue
+        raw_name = nm.group(1).split(",")[0].split()[0]
+        first_name = clean_sensor(raw_name)
+        if not first_name:
+            continue
+        is_front = (idx == 1) or bool(re.search(r"FRONT", raw_name, re.I))
+        target = front_by_idx if is_front else rear_by_idx
+        target.setdefault(idx, first_name)
+    # OPLUS wired fast-charging wattage (track,wired_max_power in mW; last overlay entry wins)
+    pw_vals = [int(x, 0) for x in re.findall(r"\btrack,wired_max_power\s*=\s*<(0x[0-9a-fA-F]+|\d+)>", txt)]
+    if pw_vals:
+        raw_pw = pw_vals[-1]
+        watts = int(round(raw_pw / 1000.0)) if raw_pw >= 1000 else raw_pw
+        if 10 <= watts <= 300:
+            wired_w = watts
+
+rear_order = [0, 2, 4, 3, 5]
+rear_list = []
+for idx in rear_order + sorted(k for k in rear_by_idx if k not in rear_order):
+    if idx in rear_by_idx and rear_by_idx[idx] not in rear_list:
+        rear_list.append(rear_by_idx[idx])
+
+front_list = []
+for idx in sorted(front_by_idx):
+    if front_by_idx[idx] not in front_list:
+        front_list.append(front_by_idx[idx])
+
+if rear_list:
+    print("REAR=" + ", ".join(rear_list))
+if front_list:
+    print("FRONT=" + ", ".join(front_list))
+if wired_w:
+    print(f"CHARGING={wired_w}W")
+PY
+		)
+	fi
+
+	rearcam_display="${rearcam}"
+	if [[ -n "${rearcam}" && -n "${rear_sensor_str}" ]]; then
+		rearcam_display="${rearcam} (${rear_sensor_str})"
+	elif [[ -z "${rearcam}" && -n "${rear_sensor_str}" ]]; then
+		rearcam_display="${rear_sensor_str}"
+	fi
+
+	frontcam_display="${frontcam}"
+	if [[ -n "${frontcam}" && -n "${front_sensor}" ]]; then
+		frontcam_display="${frontcam} (${front_sensor})"
+	elif [[ -z "${frontcam}" && -n "${front_sensor}" ]]; then
+		frontcam_display="${front_sensor}"
+	fi
 fi
 
 # Display Information Extraction
@@ -1748,9 +1905,73 @@ lcm_h=$(prop_get \
 )
 if [[ -n "${lcm_w}" && -n "${lcm_h}" ]]; then
 	disp_res="${lcm_w}x${lcm_h}"
+elif command -v python3 >/dev/null 2>&1; then
+	res_dts_list=""
+	if [[ ${#matched_dtbos[@]} -gt 0 ]]; then
+		res_dts_list=$(printf '%s\n' "${matched_dtbos[@]}")
+	fi
+	disp_res=$(RES_DTS="${res_dts_list}" OPLUS_PRJ="${oplus_prj}" python3 - <<'PY' 2>/dev/null
+import glob, os, re
+
+matched = [p for p in os.environ.get("RES_DTS", "").splitlines() if p]
+dtbos = sorted(glob.glob("dtbodts/*.dts"))
+if matched:
+    files = matched
+elif os.environ.get("OPLUS_PRJ", "").strip() and len(dtbos) > 1:
+    files = []
+else:
+    files = dtbos + sorted(glob.glob("vendor_bootdts/*.dts")) + sorted(glob.glob("bootdts/*.dts"))
+
+pairs = (
+    (r"\bpic_width\s*=\s*<(0x[0-9a-fA-F]+|\d+)>", r"\bpic_height\s*=\s*<(0x[0-9a-fA-F]+|\d+)>"),
+    (r"\bqcom,mdss-dsi-panel-width\s*=\s*<(0x[0-9a-fA-F]+|\d+)>", r"\bqcom,mdss-dsi-panel-height\s*=\s*<(0x[0-9a-fA-F]+|\d+)>"),
+    (r"\bhactive\s*=\s*<(0x[0-9a-fA-F]+|\d+)>", r"\bvactive\s*=\s*<(0x[0-9a-fA-F]+|\d+)>"),
+)
+
+for path in files:
+    try:
+        txt = open(path, "r", errors="ignore").read()
+    except Exception:
+        continue
+    for wp, hp in pairs:
+        ws = [int(x, 0) for x in re.findall(wp, txt) if 480 <= int(x, 0) <= 4096]
+        hs = [int(x, 0) for x in re.findall(hp, txt) if 800 <= int(x, 0) <= 5000]
+        if ws and hs:
+            print(f"{ws[0]}x{hs[0]}")
+            raise SystemExit(0)
+PY
+	)
 fi
 
-disp_hz=$(grep -hoP "\b(60|90|120|144|165)hz\b" dtbodts/*.dts vendor_bootdts/*.dts bootdts/*.dts 2>/dev/null | sed -e 's/hz/Hz/I' | sort -u | tail -1)
+disp_hz=""
+# Prefer OPLUS device-specific refresh_rate_config.xml over multi-board/multi-panel DTS
+if [[ -f "my_product/etc/refresh_rate_config.xml" ]] && command -v python3 >/dev/null 2>&1; then
+	disp_hz=$(python3 - <<'PY' 2>/dev/null
+import re
+try:
+    txt = open("my_product/etc/refresh_rate_config.xml", "r", errors="ignore").read()
+except Exception:
+    raise SystemExit(0)
+rate_map = {1: 90, 2: 60, 3: 120, 4: 144, 5: 165}
+for m in re.finditer(r"\b(\d+)\s*\(\s*(60|90|120|144|165)\s*hz\s*\)", txt[:2000], re.I):
+    rate_map[int(m.group(1))] = int(m.group(2))
+cm = re.search(r'<config\b[^>]*\bmaxrefreshsettings\s*=\s*"(\d+)"', txt, re.I)
+if cm:
+    val = int(cm.group(1))
+    hz = val if val in (60, 90, 120, 144, 165) else rate_map.get(val)
+    if hz:
+        print(f"{hz}Hz")
+PY
+	)
+fi
+if [[ -z "${disp_hz}" ]]; then
+	if [[ ${#matched_dtbos[@]} -gt 0 ]]; then
+		max_hz=$(grep -hoPi "\b(60|90|120|144|165)(?=hz\b)" "${matched_dtbos[@]}" 2>/dev/null | sort -nu | tail -1)
+	else
+		max_hz=$(grep -hoPi "\b(60|90|120|144|165)(?=hz\b)" dtbodts/*.dts vendor_bootdts/*.dts bootdts/*.dts 2>/dev/null | sort -nu | tail -1)
+	fi
+	[[ -n "${max_hz}" ]] && disp_hz="${max_hz}Hz"
+fi
 
 display_info=""
 disp_parts=()
@@ -1768,10 +1989,10 @@ if [[ ${#disp_parts[@]} -gt 0 ]]; then
 	display_info="${display_info%, }"
 fi
 
-# Battery Capacity Extraction (bat0 primary: MPC8011/8012 FW -> active mtk_gauge -> QCOM/Linux DTS -> power_profile.xml)
+# Battery Capacity Extraction (bat0 primary: MPC8011/8012 FW -> OPLUS power_profile/DTBO -> active mtk_gauge -> QCOM/Linux DTS -> overlay power_profile.xml)
 battery_cap=""
 if command -v python3 >/dev/null 2>&1; then
-	battery_cap=$(python3 - <<'PY' 2>/dev/null
+	battery_cap=$(OPLUS_PRJ="${oplus_prj}" python3 - <<'PY' 2>/dev/null
 import glob, os, re, struct, zipfile
 
 def valid_cap(val):
@@ -1803,6 +2024,60 @@ dts_files = []
 for pat in ("dtbodts/*.dts", "vendor_bootdts/*.dts", "bootdts/*.dts"):
     dts_files.extend(sorted(glob.glob(pat)))
 
+# 2. OPLUS device-specific sources (must precede base SoC mtk_gauge in vendor_bootdts)
+for xml_path in (
+    "my_product/etc/power_profile/power_profile.xml",
+    "odm/etc/power_profile/power_profile.xml",
+):
+    if os.path.isfile(xml_path):
+        try:
+            xml_txt = open(xml_path, "r", errors="ignore").read()
+            m = re.search(r'<item\s+name\s*=\s*"battery\.capacity"\s*>\s*([0-9]+(?:\.[0-9]+)?)\s*</item>', xml_txt)
+            if m:
+                cap = int(round(float(m.group(1))))
+                if valid_cap(cap):
+                    print(f"{cap} mAh")
+                    raise SystemExit(0)
+        except Exception:
+            pass
+
+oplus_prj_raw = os.environ.get("OPLUS_PRJ", "").strip()
+oplus_prj_int = None
+if oplus_prj_raw:
+    try:
+        oplus_prj_int = int(oplus_prj_raw, 0)
+    except ValueError:
+        oplus_prj_int = None
+
+dtbo_files = sorted(glob.glob("dtbodts/*.dts"))
+oplus_dtbo_candidates = []
+if oplus_prj_int is not None:
+    prj_hex = f"0x{oplus_prj_int:x}"
+    prj_dec = str(oplus_prj_int)
+    prj_pat = re.compile(
+        rf"\b(?:support-dtsino|match-projects|oplus,dtsi_no|oplus,project-id)\s*=\s*<[^>]*\b(?:{re.escape(prj_hex)}|{re.escape(prj_dec)})\b[^>]*>",
+        re.I,
+    )
+    for dts in dtbo_files:
+        try:
+            txt = open(dts, "r", errors="ignore").read()
+        except Exception:
+            continue
+        if prj_pat.search(txt):
+            oplus_dtbo_candidates.append((dts, txt))
+elif len(dtbo_files) == 1:
+    try:
+        oplus_dtbo_candidates.append((dtbo_files[0], open(dtbo_files[0], "r", errors="ignore").read()))
+    except Exception:
+        pass
+
+for _, txt in oplus_dtbo_candidates:
+    for m in re.finditer(r"\boplus,batt_capacity_mah\s*=\s*<(0x[0-9a-fA-F]+|\d+)>", txt):
+        cap = int(m.group(1), 0)
+        if valid_cap(cap):
+            print(f"{cap} mAh")
+            raise SystemExit(0)
+
 def extract_blocks(txt, node_pat):
     blocks = []
     for m in re.finditer(node_pat + r"\s*\{", txt):
@@ -1819,7 +2094,7 @@ def extract_blocks(txt, node_pat):
                     break
     return blocks
 
-# 2. Active MediaTek PMIC mtk_gauge / mtk-gauge (prefer tran_Q_diff nominal for bat0, fallback battery0_profile t1=25C / t0=50C)
+# 3. Active MediaTek PMIC mtk_gauge / mtk-gauge (prefer tran_Q_diff nominal for bat0, fallback battery0_profile t1=25C / t0=50C)
 for dts in dts_files:
     try:
         txt = open(dts, "r", errors="ignore").read()
@@ -1853,7 +2128,7 @@ for dts in dts_files:
                 print(f"{cap} mAh")
                 raise SystemExit(0)
 
-# 3. Qualcomm / generic Linux DTS battery properties
+# 4. Qualcomm / generic Linux DTS battery properties
 for dts in dts_files:
     try:
         txt = open(dts, "r", errors="ignore").read()
@@ -1870,7 +2145,7 @@ for dts in dts_files:
                 print(f"{cap} mAh")
                 raise SystemExit(0)
 
-# 4. Fallback: power_profile.xml from overlay APKs or framework-res.apk
+# 5. Fallback: power_profile.xml from overlay APKs or framework-res.apk
 def parse_power_profile_cap(data):
     if len(data) < 8:
         return None
