@@ -19,6 +19,15 @@ on:
         options:
           - private
           - public
+      free_disk:
+        description: 'Free disk space before extracting (auto = only when free space is low)'
+        type: choice
+        required: true
+        default: 'auto'
+        options:
+          - auto
+          - always
+          - never
       firmware_url:
         description: 'Public firmware URL (overrides FIRMWARE_URL secret when set)'
         type: string
@@ -33,21 +42,49 @@ jobs:
       DUMPRX_OUTDIR: /tmp/out
 
     steps:
+      # Cleanup only runs when free space is low. Recent runs grew disk by
+      # just 16-24 GiB during extraction with 85-87 GiB free at start, so a
+      # ~10 GiB firmware plus extracted output and the .git/LFS copy fits
+      # comfortably under MIN_FREE_GB; the free_disk input can force it
+      # (always) or skip it (never) for unusually large firmwares.
+      # When it does run: custom replacement for jlumbroso/free-disk-space,
+      # whose sequential cleanup took 253s on run 48461234811 (android
+      # rm -rf 129s/11GiB, ~10 sequential apt-get removes 66s/4.6GiB, docker
+      # prune 27s/2.5GiB). The independent deletions run in parallel and the
+      # apt removes are bundled into one invocation so they overlap the big
+      # rm -rf instead of adding to the critical path; frees ~28 GiB.
       - name: Free Disk Space (Ubuntu)
-        uses: jlumbroso/free-disk-space@main
-        with:
-          # this might remove tools that are actually needed,
-          # if set to "true" but frees about 6 GB
-          tool-cache: false
-          
-          # all of these default to true, but feel free to set to
-          # "false" if necessary for your workflow
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: true
-          swap-storage: true
+        env:
+          FREE_DISK_MODE: ${{ inputs.free_disk }}
+        run: |
+          df -h /
+          MIN_FREE_GB=70
+          avail_kb=$(df --output=avail -k / | tail -1)
+          avail_gb=$((avail_kb / 1024 / 1024))
+          echo "Available disk space: ${avail_gb} GiB (minimum needed: ${MIN_FREE_GB} GiB, mode: ${FREE_DISK_MODE})"
+          if [[ "${FREE_DISK_MODE}" == "never" ]]; then
+            echo "Skipping disk cleanup (free_disk=never)."
+            exit 0
+          fi
+          if [[ "${FREE_DISK_MODE}" != "always" ]] && (( avail_gb >= MIN_FREE_GB )); then
+            echo "Skipping disk cleanup: ${avail_gb} GiB free is enough."
+            exit 0
+          fi
+          echo "Freeing disk space..."
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /opt/ghc /usr/local/.ghcup &
+          sudo docker image prune --all --force >/dev/null 2>&1 &
+          {
+            sudo apt-get remove -y --fix-missing '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' azure-cli google-chrome-stable firefox powershell mono-devel libgl1-mesa-dri google-cloud-sdk || true
+            sudo apt-get remove -y google-cloud-cli || true
+            sudo apt-get autoremove -y || true
+            sudo apt-get clean || true
+          } &
+          wait
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile || true
+          df -h /
 
       - name: Checkout DumprX
         uses: actions/checkout@v6
