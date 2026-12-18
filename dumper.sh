@@ -538,6 +538,8 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 	preserve_archive_group "${LOWLEVEL_REGEX}" "${LOWLEVEL_DIR}" "low-level firmware"
 	preserve_archive_group "${METADATA_REGEX}" "${METADATA_DIR}" "flashing metadata"
 	preserve_archive_group "${FLASHING_REGEX}" "${FLASHING_DIR}" "flashing tools"
+	# Drop empty placeholder metadata maps (e.g. unused Transsion region maps)
+	[[ -d "${METADATA_DIR}" ]] && find "${METADATA_DIR}" -maxdepth 1 -type f -size 0 -name '*.map' -delete
 
 	printf "Extracting firmware on: %s\n" "${OUTDIR}"
 	cd "${WORK_TMPDIR}"/ || exit

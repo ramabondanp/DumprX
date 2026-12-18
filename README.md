@@ -21,7 +21,7 @@ You might've used firmware extractor via dumpyara from https://github.com/Androi
 - [x] LG KDZ utilities are updated to support latest firmwares
 - [x] Installation requirements are narrowed down to minimal for playing with this toolkit
 - [x] Recovery Dump is made too
-- [x] Low-level firmware images, flashing metadata, and flashing tools are preserved under `firmware/`, `metadata/`, and `flashing/`
+- [x] Low-level firmware images, flashing metadata, and flashing tools are preserved under `firmware/`, `metadata/`, and `flashing/` (empty `.map` placeholders are skipped)
 - [x] SHA-256 checksums are generated in `SHA256SUMS` for the preserved firmware and flashing files
 - [x] Generated TWRP trees use dump-derived device identity, modern fstab dynamic partitions, and a prebuilt boot kernel
 

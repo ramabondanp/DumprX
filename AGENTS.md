@@ -136,7 +136,7 @@ Use searches over fixed line numbers, but conceptually `dumper.sh` is organized 
 4. Format-specific extraction: OZIP/OPS/OFP/TGZ/KDZ/RUU/AML/other partition archives
 5. Partition extraction: payload.bin, QFIL, NB0, chunks, SIN, PAC, bin, super images, DAT OTA
 6. Partition conversion/normalization: `simg2img`, header stripping, `super_*.img` handling
-   - Low-level firmware images (preloader, lk, tee, scp, sspm, md1img, etc.) are preserved under `OUTDIR/firmware/`; flashing metadata (scatter, APDB/MDDB, PGPT, maps) goes to `OUTDIR/metadata/`; flashing tools (`DA_BR.bin`, `flash.xml`, `flash.xsd`) go to `OUTDIR/flashing/` instead of being deleted during cleanup.
+   - Low-level firmware images (preloader, lk, tee, scp, sspm, md1img, etc.) are preserved under `OUTDIR/firmware/`; flashing metadata (scatter, APDB/MDDB, PGPT, maps) goes to `OUTDIR/metadata/`; flashing tools (`DA_BR.bin`, `flash.xml`, `flash.xsd`) go to `OUTDIR/flashing/` instead of being deleted during cleanup. Zero-byte metadata `.map` placeholders are removed.
 7. Boot/recovery/vendor_boot/dtbo extraction and kernel metadata extraction
 8. Filesystem extraction: EROFS, 7zz fallback, loop mount fallback
 9. Property parsing via `prop_get` and vendor-specific fallbacks/overrides
