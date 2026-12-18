@@ -1154,10 +1154,17 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 	# Extract Partitions (parallel; each erofs image is single-threaded, so run several at once)
 	extract_fs_partition() {
 		local p="$1"
+		local preserve_dlkm=false
+		[[ "${p}" =~ dlkm$ ]] && preserve_dlkm=true
 		mkdir "$p" 2> /dev/null || rm -rf "${p:?}"/*
 		echo "Trying to extract $p partition via fsck.erofs."
 		if "${FSCK_EROFS}" --extract="$p" "$p".img > /dev/null 2>&1; then
-			rm -f "$p".img > /dev/null 2>&1
+			if [[ "${preserve_dlkm}" == "true" ]]; then
+				mkdir -p "${LOWLEVEL_DIR}" 2>/dev/null
+				mv -f "$p".img "${LOWLEVEL_DIR}"/ 2>/dev/null || rm -f "$p".img
+			else
+				rm -f "$p".img > /dev/null 2>&1
+			fi
 			return 0
 		fi
 		# modem is raw (not a filesystem) — leave the .img as-is on erofs failure
@@ -1165,7 +1172,12 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 		echo "Extraction via fsck.erofs failed, extracting $p partition via 7zz"
 		rm -rf "${p}"/*
 		if ${BIN_7ZZ} x -snld "$p".img -y -o"$p"/ > /dev/null 2>&1; then
-			rm -fv "$p".img > /dev/null 2>&1
+			if [[ "${preserve_dlkm}" == "true" ]]; then
+				mkdir -p "${LOWLEVEL_DIR}" 2>/dev/null
+				mv -f "$p".img "${LOWLEVEL_DIR}"/ 2>/dev/null || rm -f "$p".img
+			else
+				rm -fv "$p".img > /dev/null 2>&1
+			fi
 			return 0
 		fi
 		echo "Extraction via 7zz failed!"
@@ -1196,7 +1208,12 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 			printf "No root/passwordless sudo available; skipping loop mount for %s.\n" "$p"
 		fi
 		if [ "$mount_success" = "true" ]; then
-			rm -fv "$p".img > /dev/null 2>&1
+			if [[ "${preserve_dlkm}" == "true" ]]; then
+				mkdir -p "${LOWLEVEL_DIR}" 2>/dev/null
+				mv -f "$p".img "${LOWLEVEL_DIR}"/ 2>/dev/null || rm -f "$p".img
+			else
+				rm -fv "$p".img > /dev/null 2>&1
+			fi
 		else
 			echo "Couldn't extract $p partition. It might use an unsupported filesystem or mounting failed."
 			echo "For EROFS: make sure you're using Linux 5.4+ kernel."
@@ -1421,12 +1438,24 @@ description=$(prop_get \
 	"ro.system.build.description:{system,system/system}" \
 )
 product_model=$(prop_get \
-	"ro.product.model:{system,system/system,vendor}" \
+	"ro.product.model:tr_manifest" \
+	"ro.product.model:{odm,vendor/odm}" \
+	"ro.product.odm.model:{odm,vendor/odm}" \
+	"ro.product.model:{product,vendor,system,system/system}" \
 	"ro.product.vendor.model:vendor" \
-	"ro.product.system.model:{system,system/system}" \
 	"ro.product.product.model:{product,vendor/euclid/product}" \
-	"ro.product.odm.model:{vendor/odm,odm}" \
+	"ro.product.system.model:{system,system/system}" \
 )
+twrp_brand=$(prop_get \
+	"ro.product.brand:tr_manifest" \
+	"ro.product.brand:{odm,vendor/odm,vendor,product,system,system/system}" \
+	"ro.product.odm.brand:{odm,vendor/odm}" \
+	"ro.product.vendor.brand:vendor" \
+	"ro.product.product.brand:{product,tr_product}" \
+	"ro.product.system_ext.brand:system_ext" \
+	"ro.product.system.brand:{system,system/system}" \
+)
+[[ -z "${twrp_brand}" ]] && twrp_brand="${brand:-${manufacturer}}"
 incremental=$(prop_get \
 	"ro.build.version.incremental:{system,system/system,vendor}" \
 	"ro.vendor.build.version.incremental:vendor" \
@@ -2359,7 +2388,7 @@ if [[ -f ${twrpimg} ]]; then
     twrp_args=(
         --manufacturer "${manufacturer}"
         --codename "${codename}"
-        --brand "${brand}"
+        --brand "${twrp_brand}"
         --model "${product_model:-${transname}}"
         --platform "${platform,,}"
         --fingerprint "${fingerprint}"
