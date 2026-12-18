@@ -518,7 +518,7 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 	LOWLEVEL_DIR="${OUTDIR}/firmware"
 	METADATA_DIR="${OUTDIR}/metadata"
 	FLASHING_DIR="${OUTDIR}/flashing"
-	LOWLEVEL_REGEX='(^|/)(preloader[^/]*\.(img|bin)|(lk|tee|tz|scp|sspm|mcupm|gpueb|vcp|ccu|dpm|efuse|gz|mvpu_algo|pi_img|spmfw|tranfs|apusys|md1img|md1dsp|modem|logo|mcf_ota[^/]*|super_empty|vbmeta_system|vbmeta_vendor|tkv|vendor_boot-debug)\.img)$'
+	LOWLEVEL_REGEX='(^|/)(preloader[^/]*\.(img|bin)|(lk|tee|tz|scp|sspm|mcupm|gpueb|vcp|ccu|dpm|efuse|gz|mvpu_algo|pi_img|spmfw|tranfs|apusys|md1img|md1dsp|modem|logo|mcf_ota[^/]*|super_empty|vbmeta_system|vbmeta_vendor|tkv|vendor_boot-debug|[A-Za-z0-9_]*dlkm[^/]*)\.img)$'
 	METADATA_REGEX='(^|/)(APDB[^/]*|MDDB[^/]*|PGPT[^/]*|[^/]*Android_scatter\.(txt|xml)|[^/]*scatter_checksum\.xml|Open_scatter\.xml|partition_info\.json|version\.csv|tool_custom\.ini|installed-files-[^/]*\.txt|[^/]*\.map)$'
 	FLASHING_REGEX='(^|/)(DA_BR\.bin|flash\.(xml|xsd))$'
 
@@ -1279,7 +1279,7 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 	# Preserve low-level firmware images; remove unnecessary image leftovers from OUTDIR
 	for q in *.img; do
 		if ! [[ "${q}" =~ (boot|recovery|dtbo|tz|vbmeta) ]]; then
-			if [[ "${q}" =~ ^(preloader[^.]*|lk|tee|scp|sspm|mcupm|gpueb|vcp|ccu|dpm|efuse|gz|mvpu_algo|pi_img|spmfw|tranfs|apusys|md1img|md1dsp|modem|logo|mcf_ota[^.]*|super_empty|vbmeta_system|vbmeta_vendor|tkv)\.img$ ]]; then
+			if [[ "${q}" =~ ^(preloader[^.]*|lk|tee|scp|sspm|mcupm|gpueb|vcp|ccu|dpm|efuse|gz|mvpu_algo|pi_img|spmfw|tranfs|apusys|md1img|md1dsp|modem|logo|mcf_ota[^.]*|super_empty|vbmeta_system|vbmeta_vendor|tkv|[A-Za-z0-9_]*dlkm[^.]*)\.img$ ]]; then
 				mkdir -p "${LOWLEVEL_DIR}" 2>/dev/null
 				mv -f "${q}" "${LOWLEVEL_DIR}"/ 2>/dev/null || rm -f "${q}"
 			else
