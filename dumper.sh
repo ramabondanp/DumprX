@@ -518,7 +518,8 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 	LOWLEVEL_DIR="${OUTDIR}/firmware"
 	METADATA_DIR="${OUTDIR}/metadata"
 	FLASHING_DIR="${OUTDIR}/flashing"
-	LOWLEVEL_REGEX='(^|/)(preloader[^/]*\.(img|bin)|(lk|tee|tz|scp|sspm|mcupm|gpueb|vcp|ccu|dpm|efuse|gz|mvpu_algo|pi_img|spmfw|tranfs|apusys|md1img|md1dsp|modem|logo|mcf_ota[^/]*|super_empty|vbmeta_system|vbmeta_vendor|tkv|vendor_boot-debug|[A-Za-z0-9_]*dlkm[^/]*)\.img)$'
+	LOWLEVEL_REGEX='(^|/)(preloader[^/]*\.(img|bin)|(lk|tee|tz|scp|sspm|mcupm|gpueb|vcp|ccu|dpm|efuse|gz|mvpu_algo|pi_img|spmfw|tranfs|apusys|md1img|md1dsp|modem|logo|mcf_ota[^/]*|super_empty|vbmeta_system|vbmeta_vendor|tkv|vendor_boot-debug)\.img)$'
+	DLKM_REGEX='(^|/)[A-Za-z0-9_]*dlkm[^/]*\.img$'
 	METADATA_REGEX='(^|/)(APDB[^/]*|MDDB[^/]*|PGPT[^/]*|[^/]*Android_scatter\.(txt|xml)|[^/]*scatter_checksum\.xml|Open_scatter\.xml|partition_info\.json|version\.csv|tool_custom\.ini|installed-files-[^/]*\.txt|[^/]*\.map)$'
 	FLASHING_REGEX='(^|/)(DA_BR\.bin|flash\.(xml|xsd))$'
 
@@ -536,6 +537,7 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 	}
 
 	preserve_archive_group "${LOWLEVEL_REGEX}" "${LOWLEVEL_DIR}" "low-level firmware"
+	preserve_archive_group "${DLKM_REGEX}" "${OUTDIR}" "DLKM firmware"
 	preserve_archive_group "${METADATA_REGEX}" "${METADATA_DIR}" "flashing metadata"
 	preserve_archive_group "${FLASHING_REGEX}" "${FLASHING_DIR}" "flashing tools"
 	# Drop empty placeholder metadata maps (e.g. unused Transsion region maps)
@@ -1160,8 +1162,7 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 		echo "Trying to extract $p partition via fsck.erofs."
 		if "${FSCK_EROFS}" --extract="$p" "$p".img > /dev/null 2>&1; then
 			if [[ "${preserve_dlkm}" == "true" ]]; then
-				mkdir -p "${LOWLEVEL_DIR}" 2>/dev/null
-				mv -f "$p".img "${LOWLEVEL_DIR}"/ 2>/dev/null || rm -f "$p".img
+				: # keep extracted DLKM image at the dump root
 			else
 				rm -f "$p".img > /dev/null 2>&1
 			fi
@@ -1173,8 +1174,7 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 		rm -rf "${p}"/*
 		if ${BIN_7ZZ} x -snld "$p".img -y -o"$p"/ > /dev/null 2>&1; then
 			if [[ "${preserve_dlkm}" == "true" ]]; then
-				mkdir -p "${LOWLEVEL_DIR}" 2>/dev/null
-				mv -f "$p".img "${LOWLEVEL_DIR}"/ 2>/dev/null || rm -f "$p".img
+				: # keep extracted DLKM image at the dump root
 			else
 				rm -fv "$p".img > /dev/null 2>&1
 			fi
@@ -1209,8 +1209,7 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 		fi
 		if [ "$mount_success" = "true" ]; then
 			if [[ "${preserve_dlkm}" == "true" ]]; then
-				mkdir -p "${LOWLEVEL_DIR}" 2>/dev/null
-				mv -f "$p".img "${LOWLEVEL_DIR}"/ 2>/dev/null || rm -f "$p".img
+				: # keep extracted DLKM image at the dump root
 			else
 				rm -fv "$p".img > /dev/null 2>&1
 			fi
@@ -1295,8 +1294,11 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 
 	# Preserve low-level firmware images; remove unnecessary image leftovers from OUTDIR
 	for q in *.img; do
-		if ! [[ "${q}" =~ (boot|recovery|dtbo|tz|vbmeta) ]]; then
-			if [[ "${q}" =~ ^(preloader[^.]*|lk|tee|scp|sspm|mcupm|gpueb|vcp|ccu|dpm|efuse|gz|mvpu_algo|pi_img|spmfw|tranfs|apusys|md1img|md1dsp|modem|logo|mcf_ota[^.]*|super_empty|vbmeta_system|vbmeta_vendor|tkv|[A-Za-z0-9_]*dlkm[^.]*)\.img$ ]]; then
+		if [[ "${q}" =~ ^[A-Za-z0-9_]*dlkm[^.]*\.img$ ]]; then
+			# Extracted DLKM images stay at the dump root
+			continue
+		elif ! [[ "${q}" =~ (boot|recovery|dtbo|tz|vbmeta) ]]; then
+			if [[ "${q}" =~ ^(preloader[^.]*|lk|tee|scp|sspm|mcupm|gpueb|vcp|ccu|dpm|efuse|gz|mvpu_algo|pi_img|spmfw|tranfs|apusys|md1img|md1dsp|modem|logo|mcf_ota[^.]*|super_empty|vbmeta_system|vbmeta_vendor|tkv)\.img$ ]]; then
 				mkdir -p "${LOWLEVEL_DIR}" 2>/dev/null
 				mv -f "${q}" "${LOWLEVEL_DIR}"/ 2>/dev/null || rm -f "${q}"
 			else
@@ -2424,6 +2426,7 @@ if [[ -d "${OUTDIR}/firmware" || -d "${OUTDIR}/metadata" || -d "${OUTDIR}/flashi
 		[[ -d "${OUTDIR}/${cksum_dir}" ]] || continue
 		(cd "${OUTDIR}" && find "${cksum_dir}" -type f -print0 | sort -z | xargs -0 -r sha256sum) >> "${OUTDIR}/SHA256SUMS"
 	done
+	(cd "${OUTDIR}" && find . -maxdepth 1 -type f -name '*_dlkm.img' -printf '%f\0' | sort -z | xargs -0 -r sha256sum) >> "${OUTDIR}/SHA256SUMS"
 fi
 
 # Regenerate all_files.txt (includes SHA256SUMS when present)
