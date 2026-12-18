@@ -2332,11 +2332,11 @@ else
 fi
 if [[ -f ${twrpimg} ]]; then
     mkdir -p $twrpdtout
-    uvx --from git+https://github.com/twrpdtgen/twrpdtgen@master twrpdtgen $twrpimg -o $twrpdtout
+    uvx --from git+https://github.com/twrpdtgen/twrpdtgen@master python "${UTILSDIR}/twrpdtgen_compat.py" "${twrpimg}" -o $twrpdtout
     if [[ "$?" -eq 0 ]]; then
         [[ ! -e "${twrpdtout}/README.md" ]] && curl https://raw.githubusercontent.com/wiki/SebaUbuntu/TWRP-device-tree-generator/4.-Build-TWRP-from-source.md > ${twrpdtout}/README.md
     elif [[ -f "vendor_boot.img" ]]; then
-        uvx --from git+https://github.com/twrpdtgen/twrpdtgen@master twrpdtgen vendor_boot.img -o $twrpdtout
+        uvx --from git+https://github.com/twrpdtgen/twrpdtgen@master python "${UTILSDIR}/twrpdtgen_compat.py" vendor_boot.img -o $twrpdtout
         [[ "$?" -eq 0 && ! -e "${twrpdtout}/README.md" ]] && curl https://raw.githubusercontent.com/wiki/SebaUbuntu/TWRP-device-tree-generator/4.-Build-TWRP-from-source.md > ${twrpdtout}/README.md
     fi
 fi
@@ -2350,9 +2350,18 @@ if [[ "$(id -u)" -eq 0 ]]; then
 	chown "$(whoami)" ./* -R
 fi
 chmod -R u+rwX ./* 2>/dev/null || true		#ensure final permissions
-find "$OUTDIR" -type f -printf '%P\n' | sort | grep -v ".git/" > "$OUTDIR"/all_files.txt
 
-# Regenerate all_files.txt
+# Checksums for preserved low-level firmware, metadata and flashing tools
+if [[ -d "${OUTDIR}/firmware" || -d "${OUTDIR}/metadata" || -d "${OUTDIR}/flashing" ]]; then
+	printf "Generating SHA256SUMS...\n"
+	: > "${OUTDIR}/SHA256SUMS"
+	for cksum_dir in firmware metadata flashing; do
+		[[ -d "${OUTDIR}/${cksum_dir}" ]] || continue
+		(cd "${OUTDIR}" && find "${cksum_dir}" -type f -print0 | sort -z | xargs -0 -r sha256sum) >> "${OUTDIR}/SHA256SUMS"
+	done
+fi
+
+# Regenerate all_files.txt (includes SHA256SUMS when present)
 printf "Generating all_files.txt...\n"
 find "$OUTDIR" -type f -printf '%P\n' | sort | grep -v ".git/" > "$OUTDIR"/all_files.txt
 

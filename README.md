@@ -22,6 +22,7 @@ You might've used firmware extractor via dumpyara from https://github.com/Androi
 - [x] Installation requirements are narrowed down to minimal for playing with this toolkit
 - [x] Recovery Dump is made too
 - [x] Low-level firmware images, flashing metadata, and flashing tools are preserved under `firmware/`, `metadata/`, and `flashing/`
+- [x] SHA-256 checksums are generated in `SHA256SUMS` for the preserved firmware and flashing files
 
 ## Recommendations before Playing with Firmware Dumper
 
