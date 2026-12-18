@@ -514,6 +514,31 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 		ARCHIVE_LISTING=""
 	fi
 
+	# Keep low-level firmware images, flashing metadata and flashing tools out of dump cleanup.
+	LOWLEVEL_DIR="${OUTDIR}/firmware"
+	METADATA_DIR="${OUTDIR}/metadata"
+	FLASHING_DIR="${OUTDIR}/flashing"
+	LOWLEVEL_REGEX='(^|/)(preloader[^/]*\.(img|bin)|(lk|tee|tz|scp|sspm|mcupm|gpueb|vcp|ccu|dpm|efuse|gz|mvpu_algo|pi_img|spmfw|tranfs|apusys|md1img|md1dsp|modem|logo|mcf_ota[^/]*|super_empty|vbmeta_system|vbmeta_vendor|tkv|vendor_boot-debug)\.img)$'
+	METADATA_REGEX='(^|/)(APDB[^/]*|MDDB[^/]*|PGPT[^/]*|[^/]*Android_scatter\.(txt|xml)|[^/]*scatter_checksum\.xml|Open_scatter\.xml|partition_info\.json|version\.csv|tool_custom\.ini|installed-files-[^/]*\.txt|[^/]*\.map)$'
+	FLASHING_REGEX='(^|/)(DA_BR\.bin|flash\.(xml|xsd))$'
+
+	preserve_archive_group() {
+		local regex="$1" dest="$2" label="$3"
+		[[ -f "${FILEPATH}" && -n "${ARCHIVE_LISTING}" && -n "${BIN_7ZZ}" ]] || return 0
+		local entries=() entry
+		while IFS= read -r entry; do
+			[[ -n "${entry}" ]] && entries+=("${entry}")
+		done < <(printf '%s\n' "${ARCHIVE_LISTING}" | gawk '{print $NF}' | grep -E "${regex}" | gawk '{base=$0; sub(/.*\//, "", base); if (!seen[base]++) print $0}')
+		[[ ${#entries[@]} -gt 0 ]] || return 0
+		mkdir -p "${dest}" 2>/dev/null
+		printf "Preserving %s files...\n" "${label}"
+		"${BIN_7ZZ}" e -y -o"${dest}" -- "${FILEPATH}" "${entries[@]}" >/dev/null 2>&1 || true
+	}
+
+	preserve_archive_group "${LOWLEVEL_REGEX}" "${LOWLEVEL_DIR}" "low-level firmware"
+	preserve_archive_group "${METADATA_REGEX}" "${METADATA_DIR}" "flashing metadata"
+	preserve_archive_group "${FLASHING_REGEX}" "${FLASHING_DIR}" "flashing tools"
+
 	printf "Extracting firmware on: %s\n" "${OUTDIR}"
 	cd "${WORK_TMPDIR}"/ || exit
 
@@ -1249,10 +1274,15 @@ if [[ "${PUSH_ONLY}" == "false" && "${README_ONLY}" == "false" ]]; then
 		echo "Done. Check '${BASE_TARGET}'."
 	fi
 
-	# Remove Unnecessary Image Leftover From OUTDIR
+	# Preserve low-level firmware images; remove unnecessary image leftovers from OUTDIR
 	for q in *.img; do
 		if ! [[ "${q}" =~ (boot|recovery|dtbo|tz|vbmeta) ]]; then
-			rm -f "${q}" 2>/dev/null
+			if [[ "${q}" =~ ^(preloader[^.]*|lk|tee|scp|sspm|mcupm|gpueb|vcp|ccu|dpm|efuse|gz|mvpu_algo|pi_img|spmfw|tranfs|apusys|md1img|md1dsp|modem|logo|mcf_ota[^.]*|super_empty|vbmeta_system|vbmeta_vendor|tkv)\.img$ ]]; then
+				mkdir -p "${LOWLEVEL_DIR}" 2>/dev/null
+				mv -f "${q}" "${LOWLEVEL_DIR}"/ 2>/dev/null || rm -f "${q}"
+			else
+				rm -f "${q}" 2>/dev/null
+			fi
 		fi
 	done
 else
