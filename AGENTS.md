@@ -141,7 +141,7 @@ Use searches over fixed line numbers, but conceptually `dumper.sh` is organized 
 8. Filesystem extraction: EROFS, 7zz fallback, loop mount fallback
 9. Property parsing via `prop_get` and vendor-specific fallbacks/overrides
 10. README generation
-11. TWRP device tree generation via `twrpdtgen` (`utils/twrpdtgen_compat.py` tolerates legacy 3/4-column fstab entries)
+11. TWRP device tree generation via `twrpdtgen` (`utils/twrpdtgen_compat.py` tolerates legacy 3/4-column fstab entries, applies dump-derived identity, uses modern vendor fstab entries for dynamic partitions, and installs the decompressed boot kernel as a prebuilt)
 12. SHA-256 checksum generation (`SHA256SUMS`) for preserved `firmware/`, `metadata/`, and `flashing/` files, then `all_files.txt`
 13. GitLab repo creation, staged commits, LFS handling, push retry, Telegram notification
 

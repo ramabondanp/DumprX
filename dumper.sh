@@ -1418,6 +1418,13 @@ description=$(prop_get \
 	"ro.build.description:{vendor,odm,product,system,system/system}" \
 	"ro.system.build.description:{system,system/system}" \
 )
+product_model=$(prop_get \
+	"ro.product.model:{system,system/system,vendor}" \
+	"ro.product.vendor.model:vendor" \
+	"ro.product.system.model:{system,system/system}" \
+	"ro.product.product.model:{product,vendor/euclid/product}" \
+	"ro.product.odm.model:{vendor/odm,odm}" \
+)
 incremental=$(prop_get \
 	"ro.build.version.incremental:{system,system/system,vendor}" \
 	"ro.vendor.build.version.incremental:vendor" \
@@ -2332,11 +2339,38 @@ else
 fi
 if [[ -f ${twrpimg} ]]; then
     mkdir -p $twrpdtout
-    uvx --from git+https://github.com/twrpdtgen/twrpdtgen@master python "${UTILSDIR}/twrpdtgen_compat.py" "${twrpimg}" -o $twrpdtout
+    twrpfstab=""
+    for twrpfstab_candidate in \
+        "vendor/etc/fstab.${platform,,}" \
+        "vendor/etc/fstab.emmc" \
+        "odm/etc/fstab.${platform,,}" \
+        "odm/etc/fstab.emmc"; do
+        [[ -f "${twrpfstab_candidate}" ]] && { twrpfstab="${twrpfstab_candidate}"; break; }
+    done
+    if [[ -z "${twrpfstab}" ]]; then
+        twrpfstab=$(find vendor/etc odm/etc -maxdepth 1 -type f -name 'fstab.*' ! -name '*enableswap*' 2>/dev/null | sort | head -n1)
+    fi
+    twrpkernel=""
+    for twrpkernel_candidate in boot/kernel bootimg/kernel; do
+        [[ -s "${twrpkernel_candidate}" ]] && { twrpkernel="${twrpkernel_candidate}"; break; }
+    done
+    twrp_args=(
+        --manufacturer "${manufacturer}"
+        --codename "${codename}"
+        --brand "${brand}"
+        --model "${product_model:-${transname}}"
+        --platform "${platform,,}"
+        --fingerprint "${fingerprint}"
+        --build-description "${description}"
+        --magiskboot "${UTILSDIR}/bin/magiskboot"
+    )
+    [[ -n "${twrpfstab}" ]] && twrp_args+=(--fstab "${twrpfstab}")
+    [[ -n "${twrpkernel}" ]] && twrp_args+=(--kernel "${twrpkernel}")
+    uvx --from git+https://github.com/twrpdtgen/twrpdtgen@master python "${UTILSDIR}/twrpdtgen_compat.py" "${twrpimg}" -o $twrpdtout "${twrp_args[@]}"
     if [[ "$?" -eq 0 ]]; then
         [[ ! -e "${twrpdtout}/README.md" ]] && curl https://raw.githubusercontent.com/wiki/SebaUbuntu/TWRP-device-tree-generator/4.-Build-TWRP-from-source.md > ${twrpdtout}/README.md
     elif [[ -f "vendor_boot.img" ]]; then
-        uvx --from git+https://github.com/twrpdtgen/twrpdtgen@master python "${UTILSDIR}/twrpdtgen_compat.py" vendor_boot.img -o $twrpdtout
+        uvx --from git+https://github.com/twrpdtgen/twrpdtgen@master python "${UTILSDIR}/twrpdtgen_compat.py" vendor_boot.img -o $twrpdtout "${twrp_args[@]}"
         [[ "$?" -eq 0 && ! -e "${twrpdtout}/README.md" ]] && curl https://raw.githubusercontent.com/wiki/SebaUbuntu/TWRP-device-tree-generator/4.-Build-TWRP-from-source.md > ${twrpdtout}/README.md
     fi
 fi

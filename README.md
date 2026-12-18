@@ -23,6 +23,7 @@ You might've used firmware extractor via dumpyara from https://github.com/Androi
 - [x] Recovery Dump is made too
 - [x] Low-level firmware images, flashing metadata, and flashing tools are preserved under `firmware/`, `metadata/`, and `flashing/`
 - [x] SHA-256 checksums are generated in `SHA256SUMS` for the preserved firmware and flashing files
+- [x] Generated TWRP trees use dump-derived device identity, modern fstab dynamic partitions, and a prebuilt boot kernel
 
 ## Recommendations before Playing with Firmware Dumper
 
